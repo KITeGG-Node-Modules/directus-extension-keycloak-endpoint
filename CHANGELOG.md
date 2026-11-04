@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Directus service account the Kubernetes permissions to delete JupyterHub
   home volumes (see README for the placeholders).
 
+### Changed
+
+- Pin `kitegg-directus-extension-common` to v1.1.0 (release 466a81b,
+  previously an unpinned `main` ref): working Keycloak token cache with
+  single-flight and timeouts, the self-service whitelist enforced on the
+  request body, 502 responses for upstream failures instead of misleading
+  403s, masked upstream error bodies, and a `client_credentials`
+  service-account grant by default (the legacy password grant remains as a
+  fallback).
+
 ### Fixed
 
 - Deletion tolerates stale Keycloak links: users whose Keycloak account no
