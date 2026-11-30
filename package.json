@@ -2,7 +2,7 @@
   "name": "@kitegg/directus-extension-keycloak-endpoint",
   "description": "Keycloak user administration through Directus",
   "icon": "extension",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "keywords": [
     "directus",
     "directus-extension",
