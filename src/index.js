@@ -149,9 +149,20 @@ export default {
       logger.info(`${LOG_PREFIX}Created Keycloak user with ID ${userId}`)
 
       const association = groups.find(group => group.name === associationName)
-      if (association) await client.put(`/users/${userId}/groups/${association.id}`)
       const type = groups.find(group => group.name === typeName)
-      if (type) await client.put(`/users/${userId}/groups/${type.id}`)
+      if (!association || !type) {
+        // A Keycloak account without both groups can never get a Directus
+        // role (the auth hook derives it from "<association>-<type>"), so
+        // roll the account back instead of creating it in a broken state
+        logger.error(`${LOG_PREFIX}No Keycloak group named "${association ? typeName : associationName}" — rolling back user ${userId}`)
+        await client.delete(`/users/${userId}`).catch(err => {
+          logger.error(`${LOG_PREFIX}Failed to roll back Keycloak user ${userId}: ${err.message}`)
+        })
+        ctx.res.status(400)
+        return ctx.res.send({message: `api_errors.no_matching_group:${association ? typeName : associationName}`})
+      }
+      await client.put(`/users/${userId}/groups/${association.id}`)
+      await client.put(`/users/${userId}/groups/${type.id}`)
 
       for (const profile of profiles) {
         await client.put(`/users/${userId}/groups/${profile.id}`)
@@ -178,16 +189,31 @@ export default {
         })
         const usersService = new UsersService({schema: req.schema, accountability: req.accountability})
         try {
-          const groupId = `${association.name}-${type.name === 'management' ? 'staff' : type.name}`
+          // Same groupId scheme as the auth hook and the PATCH handler.
+          // (This used to map 'management' to the "-staff" groupId — a
+          // leftover of a temporary hack from before management roles
+          // existed, removed from the auth hook in a50a679 but forgotten
+          // here; it silently gave frontend-created management users the
+          // staff role until their first login re-mapped them.)
+          const groupId = `${association.name}-${type.name}`
           const results = await mappingService.readByQuery({filter: {groupId}})
           const roleId = results.map(mapping => mapping.roleId).shift()
           if (roleId) {
             userPayload.role = roleId
             directusUserId = await usersService.createOne(userPayload)
             logger.info(`${LOG_PREFIX}Created Directus user with ID ${directusUserId}`)
-          } else throw new Error('No matching role ID found')
+          } else throw new Error('no_matching_role')
         } catch (err) {
-          logger.error(`${LOG_PREFIX}Failed to create Directus user: ${err.message}`)
+          // Without the Directus user the account would silently become a
+          // role-less user on first login (the auth hook only sets a role
+          // when the mapping exists), so roll the Keycloak account back and
+          // report the failure — the frontend previously showed "created
+          // successfully" either way
+          logger.error(`${LOG_PREFIX}Failed to create Directus user: ${err.message} — rolling back Keycloak user ${userId}`)
+          await client.delete(`/users/${userId}`).catch(rollbackErr => {
+            logger.error(`${LOG_PREFIX}Failed to roll back Keycloak user ${userId}: ${rollbackErr.message}`)
+          })
+          return handleErrorResponse(ctx, err)
         }
       }
 
@@ -226,6 +252,10 @@ export default {
       if (data.association) {
         const existingAssociation = subjectGroups.find(group => enumAssociation.includes(group.name))
         const association = groups.find(group => group.name === data.association)
+        if (!association) {
+          ctx.res.status(400)
+          return ctx.res.send({message: `api_errors.bad_request: no Keycloak group named "${data.association}"`})
+        }
         if (data.association !== existingAssociation?.name) {
           if (existingAssociation) {
             await client.delete(`/users/${req.params.id}/groups/${existingAssociation.id}`)
@@ -237,6 +267,10 @@ export default {
       if (data.type) {
         const existingType = subjectGroups.find(group => enumType.includes(group.name))
         const type = groups.find(group => group.name === data.type)
+        if (!type) {
+          ctx.res.status(400)
+          return ctx.res.send({message: `api_errors.bad_request: no Keycloak group named "${data.type}"`})
+        }
         if (data.type !== existingType?.name) {
           if (existingType) {
             await client.delete(`/users/${req.params.id}/groups/${existingType.id}`)
@@ -287,7 +321,13 @@ export default {
               filter: { groupId: `${association}-${type}` }
             })
             const roleId = results.map(mapping => mapping.roleId).shift()
-            if (roleId) directusPayload.role = roleId
+            if (roleId) {
+              directusPayload.role = roleId
+            } else {
+              // Skipping silently keeps the old (possibly null) Directus
+              // role in sync-step — surface the mapping gap instead
+              logger.warn(`${LOG_PREFIX}No role_group_mapping entry for "${association}-${type}" — Directus role left unchanged`)
+            }
           } catch (err) {
             logger.error(`${LOG_PREFIX}Failed to look up role mapping: ${err.message}`)
           }

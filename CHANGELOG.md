@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   403s, masked upstream error bodies, and a `client_credentials`
   service-account grant by default (the legacy password grant remains as a
   fallback).
+- `POST /users` derives the Directus role from `<association>-<type>`, the
+  same scheme the auth hook and the PATCH handler use. This removes a
+  leftover `management → staff` groupId mapping — a temporary hack from
+  before management roles existed (added in d6c2a95 between the auth
+  hook's 80d88e8 and its removal in a50a679, all on 2023-07-11) that gave
+  frontend-created management users the staff-mapped role until their
+  first login silently re-mapped them.
 
 ### Fixed
 
@@ -54,6 +61,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserved in the step report on errors, and step errors carry the
   backend's response detail instead of generic axios messages. Kubernetes
   (PVC deletion) errors are enriched the same way.
+- `POST /users` no longer creates accounts that can never get a Directus
+  role: when the requested association/type group does not exist in the
+  realm, or no `role_group_mapping` entry yields a role, the just-created
+  Keycloak account is rolled back and the request fails (400
+  `api_errors.no_matching_group:<name>`, or the role-mapping error passed
+  through `handleErrorResponse`) — previously the group assignment was
+  silently skipped, the Directus user creation failed with only a log
+  line, and the endpoint still reported success (with
+  `directusUserId: undefined`), which the frontend displayed as "created
+  successfully"; the account then became a role-less Directus user on
+  first login (the auth hook only derives a role from
+  `<association>-<type>` when both Keycloak groups exist), breaking the
+  frontend's user edit dialog.
+- `PATCH /users/:id` returns a 400 with a clear message when the requested
+  association/type group does not exist in the realm (previously a 500
+  from dereferencing the missing group's id), and logs a warning when no
+  `role_group_mapping` entry exists for the resulting
+  `<association>-<type>` combination and the Directus role is therefore
+  left unchanged.
 
 ## [1.0.0] - 2026-10-26
 
